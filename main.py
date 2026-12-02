@@ -1,20 +1,19 @@
-import json, os
-import urllib.request as W
-ST = []
+# v2: q-keyed TT, killer+history ordering
+import json, os, urllib.request as W
+ST, NM, A, K = [], [], [], []
+KV = 260
 for s in range(32):
     r, f = s >> 2, ((s & 3) << 1) | ((s >> 2) & 1)
     ST.append(tuple((r + dr) * 4 + ((f + df) >> 1) if 0 <= f + df < 8 and 0 <= r + dr < 8 else -1 for df, dr in ((-1, 1), (1, 1), (-1, -1), (1, -1))))
-NM = ["abcdefgh"[((s & 3) << 1) | ((s >> 2) & 1)] + str((s >> 2) + 1) for s in range(32)]
-DR = [0, (0, 1), (0, 1, 2, 3), (2, 3), (0, 1, 2, 3)]
-KV, A, K = 260, [], []
-for s in range(32):
-    r, f = s >> 2, ((s & 3) << 1) | ((s >> 2) & 1)
-    A.append(100 + (r * r * 3) // 5 + (3 if r == 0 else 0) + (2 if f in (3, 4) else -2 if f in (0, 7) else 0))
+    NM.append("abcdefgh"[f] + str(r + 1))
+    A.append(100 + (r * r * 3) // 5 + (3 if not r else 0) + (2 if f in (3, 4) else -2 if f in (0, 7) else 0))
     K.append(KV + (0, 1, 3, 5, 5, 3, 1, 0)[r] + (2 if f in (3, 4) else 0))
+DR = [0, (0, 1), (0, 1, 2, 3), (2, 3), (0, 1, 2, 3)]
 V = [[0] * 32, A, K, [-A[31 - s] for s in range(32)], [-K[31 - s] for s in range(32)]]
 MV = (0, 100, KV, -100, -KV)
 E = M = N = 0
-T = {}
+T, HH = {}, {}
+KL = [0] * 400
 
 
 class TO(Exception): pass
@@ -68,9 +67,8 @@ def S(b, sd, d, a, be, q, ply):
     ms = G(b, sd)
     if not ms: return -99999 + ply
     if d <= 0 and not ms[0][1]:
-        v = E + M * (24 - sum(1 for p in b if p)) // 32
-        return v * sd
-    key = d > 0 and bytes(b) + bytes((sd > 0,))
+        return (E + M * (24 - sum(1 for p in b if p)) // 32) * sd
+    key = d > 0 and bytes(b) + bytes((sd > 0, q))
     tt = key and T.get(key)
     tm = tt[3] if tt else None
     if tt and tt[0] >= d:
@@ -80,7 +78,7 @@ def S(b, sd, d, a, be, q, ply):
         else: be = min(be, v)
         if a >= be: return v
     a0, best, bm = a, -1000000, ms[0]
-    ms.sort(key=lambda m: (m == tm, sum(abs(MV[b[x]]) for x in m[1]), m[2]), reverse=True)
+    ms.sort(key=lambda m: (m == tm, m == KL[ply], sum(abs(MV[b[x]]) for x in m[1]), m[2], HH.get(m[0], 0)), reverse=True)
     for i, m in enumerate(ms):
         bb, ee, mm = b[:], E, M; D(b, m)
         nq = 0 if m[1] else q + 1
@@ -89,7 +87,9 @@ def S(b, sd, d, a, be, q, ply):
         b[:] = bb; E, M = ee, mm
         if v > best: best, bm = v, m
         if v > a: a = v
-        if a >= be: break
+        if a >= be:
+            if not m[1]: KL[ply] = m; HH[m[0]] = HH.get(m[0], 0) + d * d
+            break
     if key and -90000 < best < 90000: T[key] = (d, best, 1 if best >= be else 2 if best <= a0 else 0, bm)
     if ply == 0: BM = bm
     return best
@@ -108,14 +108,12 @@ def ROOT(b, sd, q):
     return BM
 
 
-def H(path, body):
-    return json.load(W.urlopen(W.Request(URL + path, data=json.dumps(body).encode(), headers={"content-type": "application/json"})))
+def H(p, b):
+    return json.load(W.urlopen(W.Request(URL + p, data=json.dumps(b).encode(), headers={"content-type": "application/json"})))
 
 
 URL = os.environ["MAKEFUN_ENV_URL"]
-while True:
-    g = H("/game", {})
-    if g["status"] == "done": break
+while (g := H("/game", {}))["status"] != "done":
     while g["status"] == "your_move":
         w = g["position"].split(); b = [".bBwW".index(c) for c in w[0]]
         E = sum(V[p][s] for s, p in enumerate(b)); M = sum(MV[p] for p in b)
